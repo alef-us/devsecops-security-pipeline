@@ -85,7 +85,17 @@ def parse_report(payload: list) -> list[Finding]:
 
 def evaluate_report(payload: list) -> ControlResult:
     """Apply the workflow policy to a parsed zizmor report."""
-    findings = parse_report(payload)
+    if not isinstance(payload, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("ident"), str)
+        and isinstance(entry.get("determinations"), dict)
+        and all(isinstance(entry["determinations"].get(k), str) for k in ("severity", "confidence"))
+        for entry in payload
+    ):
+        return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, "Invalid zizmor report structure.")
+    try:
+        findings = parse_report(payload)
+    except (AttributeError, TypeError, KeyError) as error:
+        return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, f"Invalid zizmor location: {error}")
     blocking = [finding for finding in findings if is_blocking_workflow_finding(finding)]
     if blocking:
         return ControlResult(
@@ -133,9 +143,11 @@ def scan(targets: Sequence[str] = (DEFAULT_TARGET,)) -> ControlResult:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            timeout=120,
             check=False,
         )
-    except OSError as error:
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
         return ControlResult(
             name=CONTROL_NAME,
             status=ControlStatus.UNAVAILABLE,
@@ -153,7 +165,7 @@ def scan(targets: Sequence[str] = (DEFAULT_TARGET,)) -> ControlResult:
         )
 
     try:
-        payload = json.loads(completed.stdout or "[]")
+        payload = json.loads(completed.stdout)
     except json.JSONDecodeError as error:
         return ControlResult(
             name=CONTROL_NAME,

@@ -35,7 +35,7 @@ Requires Python 3.12 or newer.
 ```powershell
 python -m venv .venv
 . .venv/Scripts/Activate.ps1
-python -m pip install -r requirements-dev.txt
+python -m pip install --require-hashes --only-binary=:all: -r requirements-dev.txt
 python -m pytest
 python app.py
 ```
@@ -49,6 +49,14 @@ your platform, verify its published SHA-256 checksum, and either put it on
 `PATH`, place it in `.tools/`, or point `GITLEAKS_PATH` at it. The CI workflow
 does exactly that, checksum included. Without it the `secrets` control reports
 `UNAVAILABLE`, which is a failure rather than a pass.
+
+Edit direct tool pins in `requirements-dev.in`. Regenerate and review the
+entire `requirements-dev.txt` lock in the same PR (using uv 0.13.17):
+`uv pip compile --no-header --generate-hashes --universal --python-version 3.12 --exclude-newer YYYY-MM-DD requirements-dev.in -o requirements-dev.txt`.
+Use a cutoff at least seven days before the update. For a deliberate refresh of
+transitive pins add `--upgrade`. CI installs only hashed wheels, including the
+locked pip version. The runner image, Python patch release and advisory data
+can still change independently.
 
 ## Security checks
 
@@ -70,7 +78,7 @@ Gate exit codes:
 
 ### Example output
 
-A passing run. The eight `LOW`/`HIGH` findings are genuine — these modules do
+A historical passing run. The eight `LOW`/`HIGH` findings are genuine — these modules do
 call `subprocess` — and are reported rather than suppressed, because hiding a
 true finding to get a clean report is how a gate stops being useful:
 
@@ -119,7 +127,7 @@ are `MEDIUM` or higher. A finding below that threshold is printed under
 blocks unconditionally, because a label the gate cannot interpret has not been
 shown to be harmless — and a low confidence score is not allowed to rescue it.
 
-The production scan currently reports eight low-severity Bandit findings
+The example production scan reports eight low-severity Bandit findings
 (`B404` and `B603`, one pair in each of the four control adapters under
 `security_gate/`). They are genuine matches, not false positives: those modules
 really do invoke `subprocess` in order to run the scanners. They do not block
@@ -144,8 +152,8 @@ python -m pytest tests/test_security_gate.py -v
 ### Dependency policy
 
 pip-audit audits the **installed environment**, not just the requirements files,
-because the requirements files list only direct dependencies while the resolved
-environment is what actually runs.
+because the installed distributions are what actually run. A separate live
+canary audits a pinned historical package against advisories without installing it.
 
 pip-audit does not attach a severity rating to an advisory, so the gate does not
 invent one. For a dependency set this small the rule is simple and defensible:
@@ -170,7 +178,7 @@ The first run of this control was not clean. It reported seven advisories:
 
 | Package | Version | Advisories | Resolution |
 |---|---|---|---|
-| `pip` | 25.0.1 | 6, including PYSEC-2026-196 / CVE-2026-8643 | Upgrade; CI already installs the latest pip |
+| `pip` | 25.0.1 | 6, including PYSEC-2026-196 / CVE-2026-8643 | Upgraded; current CI uses the reviewed lock |
 | `pytest` | 8.3.5 | PYSEC-2026-1845 | Pinned to `pytest==9.0.3` in `requirements-dev.txt` |
 
 To investigate a dependency finding: read the advisory behind the identifier and
@@ -213,8 +221,8 @@ The fake credential is **generated in a temporary directory at test time and is
 never committed**, so the repository stays clean while the control is still
 proven to work. It is structurally valid but uses sequential placeholder
 characters and cannot authenticate to any service. The tests assert that
-Gitleaks reports it, that a clean directory passes, that the repository history
-is clean, and that the fake value never appears in the rendered summary.
+Gitleaks reports it, that a clean directory passes, and that the fake value
+never appears in the rendered summary. The gate checks repository history separately.
 
 The credential is also **assembled at runtime from separate parts** rather than
 stored as a literal. That is not cosmetic: an earlier version of this test held
@@ -284,11 +292,14 @@ because GitHub would then schedule it.
 
 ## CI workflow
 
-`.github/workflows/security.yml` runs on pushes to `main` and pull requests. It
+`.github/workflows/security.yml` runs on pushes to `main`, pull requests,
+weekly, and by manual dispatch. It
 checks out source with full history, installs pinned development tools, installs
 a checksum-verified Gitleaks binary, runs unit tests, runs the security gate
 (static analysis, dependency auditing, secret detection, and workflow
-auditing), and uploads the security summary.
+auditing), and uploads Markdown, normalized JSON, and tool versions. A failing
+test still fails the job but does not skip the gate or its reports. Individual
+scanner processes and CI jobs have time limits.
 
 `.github/workflows/codeql.yml` runs CodeQL separately, on pushes, pull requests,
 and a weekly schedule. It complements Bandit rather than duplicating it: Bandit
@@ -312,8 +323,9 @@ path into the repository:
   compromised package is usually caught in the first days after publication.
 - **Security tooling is grouped** into one pull request, so the review is one
   coherent change instead of three competing ones.
-- Every update still has to pass the full security gate before it can merge, and
-  an action pin is only ever moved to another commit SHA.
+- Every update should pass the full security gate before merge. Enforcing
+  that requires GitHub branch rules, not just this workflow. An action pin is
+  only ever moved to another commit SHA.
 
 The cooldown was not in the first draft of that file. This project's own
 workflow audit reported `dependabot-cooldown` against it, which is the gate

@@ -45,9 +45,26 @@ def parse_report(payload: dict) -> list[Finding]:
     return findings
 
 
+def _valid_dependency(dep: object) -> bool:
+    if not isinstance(dep, dict) or not isinstance(dep.get("name"), str):
+        return False
+    if "skip_reason" in dep:
+        return True  # Handled separately as an incomplete audit.
+    if not isinstance(dep.get("version"), str) or not isinstance(dep.get("vulns"), list):
+        return False
+    for advisory in dep["vulns"]:
+        if not isinstance(advisory, dict) or not isinstance(advisory.get("id"), str):
+            return False
+        for key in ("aliases", "fix_versions"):
+            values = advisory.get(key, [])
+            if not isinstance(values, list) or not all(isinstance(s, str) for s in values):
+                return False
+    return True
+
+
 def evaluate_report(payload: dict) -> ControlResult:
     """Apply the dependency policy to a parsed pip-audit report."""
-    if "dependencies" not in payload:
+    if not isinstance(payload, dict) or not isinstance(payload.get("dependencies"), list):
         return ControlResult(
             name=CONTROL_NAME,
             status=ControlStatus.UNAVAILABLE,
@@ -59,10 +76,12 @@ def evaluate_report(payload: dict) -> ControlResult:
     # else catches this. A package that was not scanned has not been proven
     # clean, and reporting it as clean is the false-green this gate exists to
     # prevent.
+    if not payload["dependencies"] or not all(map(_valid_dependency, payload["dependencies"])):
+        return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, "Empty or incomplete dependency audit.")
     skipped = [
         f"{dependency.get('name', '?')} ({dependency['skip_reason']})"
         for dependency in payload["dependencies"]
-        if dependency.get("skip_reason")
+        if "skip_reason" in dependency
     ]
     if skipped:
         return ControlResult(
@@ -116,9 +135,11 @@ def scan(extra_args: Sequence[str] = ()) -> ControlResult:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            timeout=300,
             check=False,
         )
-    except OSError as error:
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
         return ControlResult(
             name=CONTROL_NAME,
             status=ControlStatus.UNAVAILABLE,
@@ -151,13 +172,10 @@ def scan(extra_args: Sequence[str] = ()) -> ControlResult:
     # pip-audit reports a non-zero exit only when it found vulnerabilities. A
     # non-zero exit with no parsed findings therefore means the audit failed for
     # some other reason and must not be interpreted as a clean scan.
-    if completed.returncode == _PIP_AUDIT_EXIT_VULNERABLE and not result.findings:
+    if result.status is not ControlStatus.UNAVAILABLE and completed.returncode != int(bool(result.findings)):
         return ControlResult(
             name=CONTROL_NAME,
             status=ControlStatus.UNAVAILABLE,
-            detail=(
-                "pip-audit signalled a failure but reported no findings: "
-                f"{completed.stderr.strip()[:300]}"
-            ),
+            detail="pip-audit exit/report mismatch.",
         )
     return result

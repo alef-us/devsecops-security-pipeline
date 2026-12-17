@@ -19,8 +19,8 @@ Do not disclose exploitable details publicly until a fix or mitigation is availa
   reports `UNAVAILABLE` if a package could not be audited at all. pip-audit
   publishes no severity rating, so the gate does not invent one; the fix is to
   upgrade the package.
-- Gitleaks blocks every match, scanning commit history as well as the working
-  tree. Values are redacted, so a detected secret is never written to a log, an
+- Gitleaks blocks every match in the scanned Git history. Uncommitted files
+  are not part of this scan. Values are redacted, so a detected secret is never written to a log, an
   artifact, or the job summary. A fake credential used for a negative test is
   generated in a temporary directory and is never committed.
 - zizmor blocks a workflow finding whose severity is `MEDIUM` or higher,
@@ -38,3 +38,19 @@ Do not disclose exploitable details publicly until a fix or mitigation is availa
   rewrite history only through an agreed repository-maintenance process.
 
 Passing these checks does not prove that the application is secure.
+
+## Triage and merge controls
+
+The repository maintainer owns triage. Revoke a suspected live credential
+immediately and investigate privately. Triage other blocking findings or an
+unavailable control within one working day; fix and rerun before merging.
+Review informational findings within seven days. For a justified false
+positive record the rule, narrow scope, owner, evidence and expiry date in a
+reviewed PR. Recheck at expiry; no blanket or indefinite exceptions.
+
+After the workflows have run, configure a `main` ruleset requiring pull
+requests, review of policy/workflow changes and successful `security` and
+`Analyze Python` checks. Select the checks from actual runs. Requiring a
+successful CodeQL job is not the same as blocking on open code-scanning
+alerts; configure that rule separately. Verify the rules with a non-passing
+PR before relying on them.
