@@ -46,7 +46,11 @@ def evaluate_report(payload: dict) -> ControlResult:
     Bandit records files it could not analyse in ``errors``. Those are treated as
     an unavailable control, because an unscanned file has not been proven clean.
     """
-    scan_errors = payload.get("errors") or []
+    if not isinstance(payload, dict) or not all(
+        isinstance(payload.get(key), list) for key in ("errors", "results")
+    ):
+        return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, "Invalid Bandit report structure.")
+    scan_errors = payload["errors"]
     if scan_errors:
         return ControlResult(
             name=CONTROL_NAME,
@@ -54,6 +58,12 @@ def evaluate_report(payload: dict) -> ControlResult:
             detail=f"Bandit reported {len(scan_errors)} scan error(s); results are incomplete.",
         )
 
+    if not all(
+        isinstance(row, dict)
+        and all(isinstance(row.get(k), str) for k in ("test_id", "issue_severity", "issue_confidence"))
+        for row in payload["results"]
+    ):
+        return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, "Incomplete Bandit finding.")
     findings = parse_report(payload)
     blocking = [finding for finding in findings if is_blocking_sast_finding(finding)]
     if blocking:
@@ -83,9 +93,11 @@ def scan(targets: Sequence[str] = DEFAULT_TARGETS) -> ControlResult:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            timeout=120,
             check=False,
         )
-    except OSError as error:
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
         return ControlResult(
             name=CONTROL_NAME,
             status=ControlStatus.UNAVAILABLE,
@@ -111,4 +123,11 @@ def scan(targets: Sequence[str] = DEFAULT_TARGETS) -> ControlResult:
             detail=f"Bandit produced output that could not be parsed as JSON: {error}",
         )
 
-    return evaluate_report(payload)
+    result = evaluate_report(payload)
+    if result.status is not ControlStatus.UNAVAILABLE:
+        if completed.returncode != int(bool(result.findings)):
+            return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, "Bandit exit/report mismatch.")
+        metrics = payload.get("metrics")
+        if not isinstance(metrics, dict) or not any(key != "_totals" for key in metrics):
+            return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, "Bandit scanned no files.")
+    return result

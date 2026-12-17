@@ -66,6 +66,10 @@ def parse_report(payload: list) -> list[Finding]:
 
 def evaluate_report(payload: list) -> ControlResult:
     """Apply the secret policy to a parsed Gitleaks report."""
+    if not isinstance(payload, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("RuleID"), str) for row in payload
+    ):
+        return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, "Invalid Gitleaks report structure.")
     findings = parse_report(payload)
     blocking = [finding for finding in findings if is_blocking_secret_finding(finding)]
     if blocking:
@@ -105,6 +109,7 @@ def _run(mode: str, target: str, extra_args: Sequence[str]) -> ControlResult:
             "--report-path",
             str(report_path),
             "--redact",
+            "--exit-code", "10",
             "--no-banner",
             *extra_args,
             target,
@@ -114,42 +119,37 @@ def _run(mode: str, target: str, extra_args: Sequence[str]) -> ControlResult:
                 command,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                timeout=300,
                 check=False,
             )
-        except OSError as error:
+        except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
             return ControlResult(
                 name=CONTROL_NAME,
                 status=ControlStatus.UNAVAILABLE,
                 detail=f"Gitleaks could not be executed: {error}",
             )
 
-        # Gitleaks uses exit code 1 both for "secrets found" and for a fatal
-        # error, so the exit code alone cannot be trusted. A fatal error writes
-        # no report, which is what actually distinguishes the two cases.
+        if completed.returncode not in (0, 10):
+            return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE,
+                                 f"Gitleaks exited with unexpected code {completed.returncode}.")
         if not report_path.is_file():
             return ControlResult(
                 name=CONTROL_NAME,
                 status=ControlStatus.UNAVAILABLE,
-                detail=f"Gitleaks wrote no report: {completed.stderr.strip()[:300]}",
+                detail="Gitleaks wrote no report.",
             )
         try:
-            payload = json.loads(report_path.read_text(encoding="utf-8") or "[]")
-        except json.JSONDecodeError as error:
+            payload = json.loads(report_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeError, OSError) as error:
             return ControlResult(
                 name=CONTROL_NAME,
                 status=ControlStatus.UNAVAILABLE,
                 detail=f"Gitleaks report could not be parsed: {error}",
             )
 
-    if completed.returncode not in (0, 1):
-        return ControlResult(
-            name=CONTROL_NAME,
-            status=ControlStatus.UNAVAILABLE,
-            detail=(
-                f"Gitleaks exited with unexpected code {completed.returncode}: "
-                f"{completed.stderr.strip()[:300]}"
-            ),
-        )
+    if (completed.returncode == 10) != bool(payload):
+        return ControlResult(CONTROL_NAME, ControlStatus.UNAVAILABLE, "Gitleaks exit/report mismatch.")
     return evaluate_report(payload)
 
 

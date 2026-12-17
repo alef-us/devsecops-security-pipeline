@@ -20,13 +20,14 @@ jobs:
   analyze:
     name: Analyze Python
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       # Required to upload the analysis results to the code scanning API.
       security-events: write
     steps:
       - name: Check out source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 

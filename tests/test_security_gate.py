@@ -7,9 +7,12 @@ code for a policy violation.
 
 from __future__ import annotations
 
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from security_gate import bandit_control, cli, gitleaks_control, pip_audit_control, zizmor_control
 from security_gate.models import ControlResult, ControlStatus, Finding, Severity
@@ -51,6 +54,16 @@ class SeverityTests(unittest.TestCase):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_sast_policy_matrix(self):
+        for severity in Severity:
+            for confidence in Severity:
+                with self.subTest(severity=severity, confidence=confidence):
+                    expected = severity is Severity.UNKNOWN or (
+                        severity in (Severity.MEDIUM, Severity.HIGH, Severity.CRITICAL)
+                        and confidence is not Severity.LOW
+                    )
+                    self.assertEqual(is_blocking_sast_finding(make_finding(severity, confidence)), expected)
+
     def test_high_severity_and_confidence_blocks(self):
         self.assertTrue(is_blocking_sast_finding(make_finding(Severity.HIGH, Severity.HIGH)))
 
@@ -270,17 +283,6 @@ class SecretDetectionLiveTests(unittest.TestCase):
             result = gitleaks_control.scan_directory(directory)
         self.assertEqual(result.status, ControlStatus.PASSED, result.detail)
 
-    def test_repository_history_contains_no_secrets(self):
-        result = gitleaks_control.scan(str(Path(__file__).resolve().parent.parent))
-        if result.status is ControlStatus.UNAVAILABLE:
-            self.skipTest(result.detail)
-        self.assertEqual(
-            result.status,
-            ControlStatus.PASSED,
-            "\n".join(f.summary_line() for f in result.blocking_findings),
-        )
-
-
 class WorkflowAuditTests(unittest.TestCase):
     def test_severity_threshold_ignores_confidence(self):
         finding = make_finding(Severity.MEDIUM, Severity.LOW)
@@ -361,23 +363,8 @@ jobs:
             self.assertIn(expected, reported)
         self.assertEqual(overall_exit_code([result]), EXIT_POLICY_VIOLATION)
 
-    def test_project_workflows_pass(self):
-        result = zizmor_control.scan()
-        if result.status is ControlStatus.UNAVAILABLE:
-            self.skipTest(result.detail)
-        self.assertEqual(
-            result.status,
-            ControlStatus.PASSED,
-            "\n".join(f.summary_line() for f in result.blocking_findings),
-        )
-
-
 class LiveScannerTests(unittest.TestCase):
     """End-to-end checks that run the real scanner."""
-
-    def test_production_code_passes_the_policy(self):
-        result = bandit_control.scan()
-        self.assertEqual(result.status, ControlStatus.PASSED, result.detail)
 
     def test_intentionally_vulnerable_fixture_is_detected(self):
         self.assertTrue(FIXTURE.is_file(), "the negative-test fixture must exist")
@@ -393,15 +380,60 @@ class LiveScannerTests(unittest.TestCase):
         scanned = {finding.location for finding in bandit_control.scan().findings}
         self.assertFalse(any("insecure_example" in location for location in scanned))
 
-    def test_installed_environment_has_no_known_vulnerabilities(self):
-        result = pip_audit_control.scan()
-        if result.status is ControlStatus.UNAVAILABLE:
-            self.skipTest(f"vulnerability service unavailable: {result.detail}")
-        self.assertEqual(
-            result.status,
-            ControlStatus.PASSED,
-            "\n".join(finding.summary_line() for finding in result.blocking_findings),
-        )
+    def test_dependency_canary_is_detected_without_installing_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "requirements.txt"
+            target.write_text("urllib3==1.25.2\n", encoding="ascii")
+            result = pip_audit_control.scan(["--no-deps", "--disable-pip", "-r", str(target)])
+        self.assertEqual(result.status, ControlStatus.FAILED, result.detail)
+        self.assertIn("urllib3==1.25.2", {f.location for f in result.blocking_findings})
+
+
+class ScannerFailureTests(unittest.TestCase):
+    def test_invalid_or_incomplete_json_is_not_a_pass(self):
+        for adapter, payload in (
+            (bandit_control, {}), (bandit_control, {"results": [], "errors": None}),
+            (pip_audit_control, {"dependencies": [{"name": "unknown", "version": "1"}]}),
+            (pip_audit_control, {"dependencies": []}), (zizmor_control, {}),
+            (zizmor_control, [None]), (gitleaks_control, {}), (gitleaks_control, [None]),
+        ):
+            with self.subTest(adapter=adapter, payload=payload):
+                self.assertEqual(adapter.evaluate_report(payload).status, ControlStatus.UNAVAILABLE)
+
+    def test_process_failures_are_reported(self):
+        for adapter in (bandit_control, pip_audit_control, zizmor_control, gitleaks_control):
+            for outcome in ("timeout", "unexpected exit", "empty output", "broken json"):
+                with self.subTest(adapter=adapter, outcome=outcome):
+                    def run(cmd, **kwargs):
+                        if outcome == "timeout":
+                            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+                        output = "{" if outcome == "broken json" else ""
+                        if "--report-path" in cmd:
+                            Path(cmd[cmd.index("--report-path") + 1]).write_text(output)
+                        return subprocess.CompletedProcess(cmd, 42 if outcome == "unexpected exit" else 0, output, "")
+
+                    with patch("subprocess.run", side_effect=run), patch.object(
+                        adapter, "find_executable", return_value="scanner", create=True
+                    ):
+                        self.assertEqual(adapter.scan().status, ControlStatus.UNAVAILABLE)
+
+    def test_clean_report_cannot_override_findings_exit(self):
+        for adapter, payload, code in (
+            (bandit_control, {"results": [], "errors": [], "metrics": {"x.py": {}}}, 1),
+            (pip_audit_control, {"dependencies": [{"name": "x", "version": "1", "vulns": []}]}, 1),
+            (gitleaks_control, [], 10),
+        ):
+            with self.subTest(adapter=adapter):
+                def run(cmd, **kwargs):
+                    output = json.dumps(payload)
+                    if "--report-path" in cmd:
+                        Path(cmd[cmd.index("--report-path") + 1]).write_text(output)
+                    return subprocess.CompletedProcess(cmd, code, output, "")
+
+                with patch("subprocess.run", side_effect=run), patch.object(
+                    adapter, "find_executable", return_value="scanner", create=True
+                ):
+                    self.assertEqual(adapter.scan().status, ControlStatus.UNAVAILABLE)
 
 
 class SummaryTests(unittest.TestCase):
@@ -422,8 +454,15 @@ class SummaryTests(unittest.TestCase):
     def test_summary_file_is_written(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "summary.md"
-            exit_code = cli.main(["--control", "sast", "--summary-file", str(target)])
-            self.assertEqual(exit_code, EXIT_OK)
+            report = Path(directory) / "results.json"
+            unavailable = ControlResult("sast", ControlStatus.UNAVAILABLE, "timeout")
+            with patch.dict(cli.CONTROLS, sast=lambda: unavailable):
+                exit_code = cli.main(["--control", "sast", "--summary-file", str(target),
+                                      "--json-file", str(report)])
+            self.assertEqual(exit_code, EXIT_CONTROL_UNAVAILABLE)
+            self.assertEqual(json.loads(report.read_bytes()), [
+                {"name": "sast", "status": "unavailable", "detail": "timeout", "findings": []}
+            ])
             self.assertIn("Security gate summary", target.read_text(encoding="utf-8"))
 
 

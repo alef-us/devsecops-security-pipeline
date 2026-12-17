@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -63,6 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run only the named control. May be repeated. Defaults to every control.",
     )
     parser.add_argument(
+        "--json-file", type=Path, help="Write normalized control results as JSON.",
+    )
+    parser.add_argument(
         "--summary-file",
         type=Path,
         default=None,
@@ -81,6 +85,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     results = [CONTROLS[name]() for name in selected]
 
     summary = render_summary(results)
+    if arguments.json_file is not None:
+        report = [
+            {"name": r.name, "status": r.status.value, "detail": r.detail, "findings": [
+                {"id": f.identifier, "severity": f.severity.name, "confidence": f.confidence.name,
+                 "location": f.location, "description": f.description, "blocking": f in r.blocking_findings}
+                for f in r.findings
+            ]}
+            for r in results
+        ]
+        arguments.json_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(summary, end="")
 
     targets: list[Path] = []

@@ -51,7 +51,7 @@ the account, not the pipeline, is the control that failed.
 | 2 | Known-vulnerable dependency ships | Any package version with a known advisory blocks the build | `dependencies` |
 | 3 | Credential committed to the repository | Gitleaks scans the full history; GitHub push protection blocks before the push lands | `secrets` + push protection |
 | 4 | Credential already in older commits | `fetch-depth: 0`, so history is scanned, not just the tip | `secrets` |
-| 5 | Secret leaked through CI logs or artifacts | `--redact` always on; the gate never reads the `Secret` field; only the summary is uploaded | `secrets` |
+| 5 | Secret leaked through CI logs or artifacts | `--redact` always on; normalized reports omit the `Secret` field; raw scanner output is not uploaded | `secrets` |
 | 6 | Job token stolen from the checkout | `persist-credentials: false` | `workflows` |
 | 7 | Workflow escalates its own privileges | Explicit `permissions: contents: read` at workflow and job level | `workflows` |
 | 8 | Script injection via pull-request data | No `${{ }}` expansion of event data into a shell; `pull_request`, never `pull_request_target` | `workflows` |
