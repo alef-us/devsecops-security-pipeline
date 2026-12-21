@@ -1,6 +1,6 @@
 # Direct inputs for the hash-locked development environment.
 # pytest is held at 9.0.3 or later: 8.3.5 is affected by PYSEC-2026-1845.
 bandit==1.9.4
-pip-audit==2.9.0
+pip-audit==2.10.1
 pytest==9.0.3
-zizmor==1.31.1
+zizmor==1.33.1
